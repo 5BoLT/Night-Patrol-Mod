@@ -4,7 +4,7 @@ MelonLoader IL2CPP mod for **Schedule I**.
 
 ## In-game error fixes included in this revision
 
-This update specifically addresses the errors shown in your screenshot:
+This update specifically addresses the errors shown:
 
 1. **Harmony patch compile error** on `BeginFootPursuit(string playerCode)`
    - Fixed by matching the prefix argument name/signature to `playerCode`.
