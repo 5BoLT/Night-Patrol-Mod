@@ -1,0 +1,645 @@
+using MelonLoader;
+using HarmonyLib;
+using UnityEngine;
+using UnityEngine.AI;
+using Il2CppScheduleOne.Police;
+using Il2CppScheduleOne.GameTime;
+using Il2CppScheduleOne.Law;
+using Il2CppScheduleOne.NPCs.Behaviour;
+
+[assembly: MelonInfo(typeof(NightPatrolMod.NightPatrolMod), "NightPatrolMod", "1.5.0", "5iveBoLT")]
+[assembly: MelonGame("TVGS", "Schedule I")]
+
+namespace NightPatrolMod
+{
+    public class NightPatrolMod : MelonMod
+    {
+        private static MelonPreferences_Category _prefs;
+
+        public static MelonPreferences_Entry<bool> EnableNash;
+        public static MelonPreferences_Entry<bool> EnableReyes;
+        public static MelonPreferences_Entry<bool> EnableCruz;
+
+        public static MelonPreferences_Entry<float> NashSpeedMultiplier;
+        public static MelonPreferences_Entry<float> NashJumpMultiplier;
+        public static MelonPreferences_Entry<float> ReyesSpeedMultiplier;
+        public static MelonPreferences_Entry<float> ReyesJumpMultiplier;
+        public static MelonPreferences_Entry<float> CruzSpeedMultiplier;
+        public static MelonPreferences_Entry<float> CruzJumpMultiplier;
+        public static MelonPreferences_Entry<float> CruzVehicleSpeedMultiplier;
+
+        private static GameObject _nashObj;
+        private static GameObject _reyesObj;
+        private static GameObject _cruzObj;
+        private static bool _spawned;
+
+        public static bool PlayerWarnedToday;
+        private static int _lastWarningDay = -1;
+
+        public override void OnInitializeMelon()
+        {
+            _prefs = MelonPreferences.CreateCategory("NightPatrolMod", "Night Patrol Mod");
+
+            EnableNash = _prefs.CreateEntry("EnableNash", true, "Enable Officer Nash (Foot)");
+            EnableReyes = _prefs.CreateEntry("EnableReyes", true, "Enable Officer Reyes (Foot)");
+            EnableCruz = _prefs.CreateEntry("EnableCruz", true, "Enable Officer Cruz (Vehicle)");
+
+            NashSpeedMultiplier = _prefs.CreateEntry("NashSpeedMult", 1.2f, "Nash Foot Speed Multiplier");
+            NashJumpMultiplier = _prefs.CreateEntry("NashJumpMult", 1.2f, "Nash Jump Multiplier");
+            ReyesSpeedMultiplier = _prefs.CreateEntry("ReyesSpeedMult", 1.2f, "Reyes Foot Speed Multiplier");
+            ReyesJumpMultiplier = _prefs.CreateEntry("ReyesJumpMult", 1.2f, "Reyes Jump Multiplier");
+            CruzSpeedMultiplier = _prefs.CreateEntry("CruzSpeedMult", 1.2f, "Cruz Foot Speed Multiplier");
+            CruzJumpMultiplier = _prefs.CreateEntry("CruzJumpMult", 1.2f, "Cruz Jump Multiplier");
+            CruzVehicleSpeedMultiplier = _prefs.CreateEntry("CruzVehicleSpeedMult", 1.15f, "Cruz Vehicle Speed Multiplier");
+
+            HarmonyInstance.PatchAll();
+            MelonLogger.Msg("[NightPatrolMod] v1.5.0 initialized.");
+        }
+
+        public override void OnUpdate()
+        {
+            if (TimeManager.Instance == null)
+            {
+                return;
+            }
+
+            if (NightPatrolHelpers.IsNightWindow())
+            {
+                if (!_spawned)
+                {
+                    SpawnNightPatrol();
+                }
+            }
+            else if (_spawned)
+            {
+                DespawnNightPatrol();
+            }
+        }
+
+        private void SpawnNightPatrol()
+        {
+            int day = TimeManager.Instance != null ? TimeManager.Instance.ElapsedDays : -1;
+            bool isNight = TimeManager.Instance != null && TimeManager.Instance.IsNight;
+            MelonLogger.Msg("[NightPatrolMod] Spawn transition: ElapsedDays=" + day + ", IsNight=" + isNight + ".");
+
+            PlayerWarnedToday = false;
+            _lastWarningDay = TimeManager.Instance.ElapsedDays;
+
+            if (EnableNash.Value)
+            {
+                SpawnOfficer(ref _nashObj, "NightPatrol_Nash", false, "Nash", NashSpeedMultiplier.Value, NashJumpMultiplier.Value);
+            }
+
+            if (EnableReyes.Value)
+            {
+                SpawnOfficer(ref _reyesObj, "NightPatrol_Reyes", false, "Reyes", ReyesSpeedMultiplier.Value, ReyesJumpMultiplier.Value);
+            }
+
+            if (EnableCruz.Value)
+            {
+                SpawnOfficer(ref _cruzObj, "NightPatrol_Cruz", true, "Cruz", CruzSpeedMultiplier.Value, CruzJumpMultiplier.Value);
+            }
+
+            _spawned = true;
+            MelonLogger.Msg("[NightPatrolMod] Night patrol spawn pass complete.");
+        }
+
+        private static void DespawnNightPatrol()
+        {
+            int day = TimeManager.Instance != null ? TimeManager.Instance.ElapsedDays : -1;
+            bool isNight = TimeManager.Instance != null && TimeManager.Instance.IsNight;
+            MelonLogger.Msg("[NightPatrolMod] Despawn transition: ElapsedDays=" + day + ", IsNight=" + isNight + ".");
+
+            Despawn(ref _nashObj, "Nash");
+            Despawn(ref _reyesObj, "Reyes");
+            Despawn(ref _cruzObj, "Cruz");
+            _spawned = false;
+            MelonLogger.Msg("[NightPatrolMod] Night patrol ended.");
+        }
+
+        private static void SpawnOfficer(ref GameObject targetObj, string spawnName, bool isVehiclePatrol, string label, float footSpeedMult, float jumpMult)
+        {
+            GameObject template = FindOfficerTemplate();
+            if (template == null)
+            {
+                MelonLogger.Warning("[NightPatrolMod] Could not find active PoliceOfficer template for " + label + ".");
+                return;
+            }
+
+            targetObj = GameObject.Instantiate(template);
+            targetObj.name = spawnName;
+
+            ApplyFootStats(targetObj, footSpeedMult, jumpMult);
+            EnableFlashlight(targetObj);
+            ActivatePoliceBrain(targetObj);
+            AttachPatrolRoute(targetObj, label);
+
+            if (isVehiclePatrol)
+            {
+                ApplyVehicleSpeed(targetObj, CruzVehicleSpeedMultiplier.Value);
+                StartVehiclePatrol(targetObj, label);
+            }
+            else
+            {
+                StartFootPatrol(targetObj, label);
+            }
+
+            MelonLogger.Msg("[NightPatrolMod] " + label + " spawned.");
+        }
+
+        private static void AttachPatrolRoute(GameObject officerObj, string label)
+        {
+            Vector3[] waypoints = GetPatrolWaypoints(label);
+            if (waypoints == null || waypoints.Length < 2)
+            {
+                MelonLogger.Warning("[NightPatrolMod] " + label + " route missing or too short.");
+                return;
+            }
+
+            NightPatrolWaypointWalker walker = officerObj.GetComponent<NightPatrolWaypointWalker>();
+            if (walker == null)
+            {
+                walker = officerObj.AddComponent<NightPatrolWaypointWalker>();
+            }
+
+            walker.Configure(waypoints, 1.75f, label);
+        }
+
+        private static Vector3[] GetPatrolWaypoints(string label)
+        {
+            if (label == "Nash")
+            {
+                return new Vector3[]
+                {
+                    new Vector3(14f, 0f, 0f),
+                    new Vector3(11f, 0f, 5f),
+                    new Vector3(11f, 0f, 15f),
+                    new Vector3(5f, 0f, 20f),
+                    new Vector3(-5f, 0f, 15f),
+                    new Vector3(-10f, 0f, 5f),
+                    new Vector3(0f, 0f, 0f)
+                };
+            }
+
+            if (label == "Reyes")
+            {
+                return new Vector3[]
+                {
+                    new Vector3(-15f, 0f, -20f),
+                    new Vector3(-10f, 0f, -15f),
+                    new Vector3(0f, 0f, -5f),
+                    new Vector3(15f, 0f, 5f),
+                    new Vector3(25f, 0f, 15f),
+                    new Vector3(20f, 0f, 0f),
+                    new Vector3(5f, 0f, -10f),
+                    new Vector3(-10f, 0f, -18f)
+                };
+            }
+
+            if (label == "Cruz")
+            {
+                return new Vector3[]
+                {
+                    new Vector3(19f, 0f, -2f),
+                    new Vector3(15f, 0f, -5f),
+                    new Vector3(20f, 0f, -15f),
+                    new Vector3(30f, 0f, -20f),
+                    new Vector3(25f, 0f, -25f),
+                    new Vector3(10f, 0f, -22f),
+                    new Vector3(-5f, 0f, -20f),
+                    new Vector3(5f, 0f, -5f),
+                    new Vector3(-5f, 0f, 5f),
+                    new Vector3(-15f, 0f, 10f),
+                    new Vector3(-10f, 0f, 15f),
+                    new Vector3(0f, 0f, 10f),
+                    new Vector3(19f, 0f, 2f)
+                };
+            }
+
+            return null;
+        }
+
+        private static GameObject FindOfficerTemplate()
+        {
+            PoliceOfficer[] officers = GameObject.FindObjectsOfType<PoliceOfficer>();
+            int i;
+            for (i = 0; i < officers.Length; i++)
+            {
+                PoliceOfficer officer = officers[i];
+                if (officer?.gameObject == null)
+                {
+                    continue;
+                }
+
+                if (!officer.gameObject.activeInHierarchy)
+                {
+                    continue;
+                }
+
+                if (officer.gameObject.name.StartsWith("NightPatrol_"))
+                {
+                    continue;
+                }
+
+                return officer.gameObject;
+            }
+
+            return null;
+        }
+
+        private static void ActivatePoliceBrain(GameObject obj)
+        {
+            PoliceOfficer po = obj.GetComponent<PoliceOfficer>();
+            if (po != null) po.enabled = true;
+
+            FootPatrolBehaviour foot = obj.GetComponent<FootPatrolBehaviour>();
+            if (foot != null)
+            {
+                foot.enabled = true;
+                InvokeNoArg(foot, "Activate");
+                InvokeNoArg(foot, "Enable");
+            }
+
+            VehiclePatrolBehaviour veh = obj.GetComponent<VehiclePatrolBehaviour>();
+            if (veh != null)
+            {
+                veh.enabled = true;
+                InvokeNoArg(veh, "Activate");
+                InvokeNoArg(veh, "Enable");
+            }
+        }
+
+        private static void ApplyFootStats(GameObject obj, float speedMult, float jumpMult)
+        {
+            NavMeshAgent agent = obj.GetComponent<NavMeshAgent>();
+            if (agent != null)
+            {
+                agent.speed *= speedMult;
+            }
+
+            Animator anim = obj.GetComponent<Animator>();
+            if (anim == null)
+            {
+                return;
+            }
+
+            foreach (AnimatorControllerParameter param in anim.parameters)
+            {
+                if (param.name == "JumpForce" && param.type == AnimatorControllerParameterType.Float)
+                {
+                    anim.SetFloat("JumpForce", anim.GetFloat("JumpForce") * jumpMult);
+                    break;
+                }
+            }
+        }
+
+        private static void ApplyVehicleSpeed(GameObject obj, float speedMult)
+        {
+            VehiclePatrolBehaviour veh = obj.GetComponent<VehiclePatrolBehaviour>();
+            if (veh == null)
+            {
+                return;
+            }
+
+            if (MultiplyFloatMember(veh, "MOVE_SPEED", speedMult)) return;
+            MultiplyFloatMember(veh, "maxSpeed", speedMult);
+        }
+
+        private static bool MultiplyFloatMember(object instance, string memberName, float mult)
+        {
+            System.Reflection.FieldInfo field = AccessTools.Field(instance.GetType(), memberName);
+            if (field != null)
+            {
+                object v = field.GetValue(instance);
+                if (v is float fv)
+                {
+                    field.SetValue(instance, fv * mult);
+                    return true;
+                }
+            }
+
+            System.Reflection.PropertyInfo prop = AccessTools.Property(instance.GetType(), memberName);
+            if (prop != null && prop.CanRead && prop.CanWrite)
+            {
+                object v = prop.GetValue(instance, null);
+                if (v is float fv)
+                {
+                    prop.SetValue(instance, fv * mult, null);
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static void EnableFlashlight(GameObject obj)
+        {
+            FootPatrolBehaviour foot = obj.GetComponent<FootPatrolBehaviour>();
+            if (foot == null)
+            {
+                return;
+            }
+
+            AccessTools.Method(typeof(FootPatrolBehaviour), "SetFlashlightEquipped")?.Invoke(foot, new object[] { true });
+        }
+
+        private static void StartFootPatrol(GameObject officerObj, string name)
+        {
+            PoliceOfficer officer = officerObj.GetComponent<PoliceOfficer>();
+            if (officer == null)
+            {
+                MelonLogger.Warning("[NightPatrolMod] " + name + " has no PoliceOfficer component.");
+                return;
+            }
+
+            if (!InvokePatrolStart(officer, "StartFootPatrol"))
+            {
+                FootPatrolBehaviour foot = officerObj.GetComponent<FootPatrolBehaviour>();
+                if (foot != null)
+                {
+                    InvokeNoArg(foot, "StartPatrol");
+                    InvokeNoArg(foot, "StartFootPatrol");
+                }
+            }
+
+            MelonLogger.Msg("[NightPatrolMod] " + name + " foot patrol start requested.");
+        }
+
+        private static void StartVehiclePatrol(GameObject officerObj, string name)
+        {
+            PoliceOfficer officer = officerObj.GetComponent<PoliceOfficer>();
+            if (officer == null)
+            {
+                MelonLogger.Warning("[NightPatrolMod] " + name + " has no PoliceOfficer component.");
+                return;
+            }
+
+            if (!InvokePatrolStart(officer, "StartVehiclePatrol"))
+            {
+                VehiclePatrolBehaviour veh = officerObj.GetComponent<VehiclePatrolBehaviour>();
+                if (veh != null)
+                {
+                    InvokeNoArg(veh, "StartPatrol");
+                    InvokeNoArg(veh, "StartVehiclePatrol");
+                }
+            }
+
+            MelonLogger.Msg("[NightPatrolMod] " + name + " vehicle patrol start requested.");
+        }
+
+        private static bool InvokePatrolStart(object instance, string methodName)
+        {
+            if (instance == null)
+            {
+                return false;
+            }
+
+            System.Collections.Generic.List<System.Reflection.MethodInfo> methods = AccessTools.GetDeclaredMethods(instance.GetType());
+            int i;
+            for (i = 0; i < methods.Count; i++)
+            {
+                System.Reflection.MethodInfo m = methods[i];
+                if (m == null || m.Name != methodName)
+                {
+                    continue;
+                }
+
+                System.Reflection.ParameterInfo[] pars = m.GetParameters();
+                object[] args = new object[pars.Length];
+                int p;
+                for (p = 0; p < pars.Length; p++)
+                {
+                    System.Type t = pars[p].ParameterType;
+                    if (t == typeof(bool)) args[p] = false;
+                    else args[p] = null;
+                }
+
+                m.Invoke(instance, args);
+                return true;
+            }
+
+            return false;
+        }
+
+        private static bool InvokeNoArg(object instance, string methodName)
+        {
+            if (instance == null)
+            {
+                return false;
+            }
+
+            System.Reflection.MethodInfo m = AccessTools.Method(instance.GetType(), methodName);
+            if (m == null || m.GetParameters().Length != 0)
+            {
+                return false;
+            }
+
+            m.Invoke(instance, null);
+            return true;
+        }
+
+        private static void Despawn(ref GameObject obj, string label)
+        {
+            if (obj == null)
+            {
+                return;
+            }
+
+            GameObject.Destroy(obj);
+            obj = null;
+            MelonLogger.Msg("[NightPatrolMod] " + label + " despawned.");
+        }
+
+        public override void OnFixedUpdate()
+        {
+            if (TimeManager.Instance == null)
+            {
+                return;
+            }
+
+            int today = TimeManager.Instance.ElapsedDays;
+            if (today != _lastWarningDay)
+            {
+                PlayerWarnedToday = false;
+                _lastWarningDay = today;
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(PoliceOfficer), "BeginFootPursuit")]
+    public class PatchBeginFootPursuit
+    {
+        [HarmonyPrefix]
+        public static bool Prefix(PoliceOfficer __instance, string playerCode)
+        {
+            if (!NightPatrolHelpers.IsOurOfficer(__instance)) return true;
+            if (!NightPatrolHelpers.IsNightWindow()) return true;
+            if (__instance.gameObject.name == "NightPatrol_Cruz") return true;
+            if (NightPatrolMod.PlayerWarnedToday) return true;
+
+            MelonLogger.Msg("[NightPatrolMod] " + __instance.gameObject.name + " issued first warning, converting to frisk.");
+            NightPatrolMod.PlayerWarnedToday = true;
+            __instance.BeginBodySearch(playerCode);
+            return false;
+        }
+    }
+
+    [HarmonyPatch(typeof(PoliceOfficer), "BeginVehiclePursuit")]
+    public class PatchBeginVehiclePursuit
+    {
+        [HarmonyPrefix]
+        public static bool Prefix()
+        {
+            return true;
+        }
+    }
+
+    public static class NightPatrolHelpers
+    {
+        public static bool IsOurOfficer(PoliceOfficer officer)
+        {
+            if (officer?.gameObject == null)
+            {
+                return false;
+            }
+
+            string name = officer.gameObject.name;
+            return name == "NightPatrol_Nash"
+                || name == "NightPatrol_Reyes"
+                || name == "NightPatrol_Cruz";
+        }
+
+        public static bool IsNightWindow()
+        {
+            if (CurfewManager.Instance != null)
+            {
+                return CurfewManager.Instance.IsCurrentlyActive;
+            }
+
+            if (TimeManager.Instance == null)
+            {
+                return false;
+            }
+
+            if (!TryGetHour(TimeManager.Instance, out int hour))
+            {
+                return TimeManager.Instance.IsNight;
+            }
+
+            return hour >= 23 || hour < 6;
+        }
+
+        private static bool TryGetHour(TimeManager tm, out int hour)
+        {
+            System.Reflection.PropertyInfo p = AccessTools.Property(tm.GetType(), "CurrentHour");
+            if (TryReadIntProperty(tm, p, out hour)) return true;
+
+            p = AccessTools.Property(tm.GetType(), "Hour");
+            if (TryReadIntProperty(tm, p, out hour)) return true;
+
+            p = AccessTools.Property(tm.GetType(), "CurrentTime");
+            if (p != null)
+            {
+                object t = p.GetValue(tm, null);
+                if (t is float f)
+                {
+                    hour = Mathf.FloorToInt(f) % 24;
+                    if (hour < 0) hour += 24;
+                    return true;
+                }
+
+                if (t is int i)
+                {
+                    hour = i % 24;
+                    if (hour < 0) hour += 24;
+                    return true;
+                }
+            }
+
+            hour = 0;
+            return false;
+        }
+
+        private static bool TryReadIntProperty(object instance, System.Reflection.PropertyInfo p, out int value)
+        {
+            if (p == null || !p.CanRead)
+            {
+                value = 0;
+                return false;
+            }
+
+            object raw = p.GetValue(instance, null);
+            if (raw is int i)
+            {
+                value = i;
+                return true;
+            }
+
+            if (raw is float f)
+            {
+                value = Mathf.FloorToInt(f);
+                return true;
+            }
+
+            value = 0;
+            return false;
+        }
+    }
+
+
+    public class NightPatrolWaypointWalker : MonoBehaviour
+    {
+        private Vector3[] _waypoints;
+        private int _currentIndex;
+        private float _arrivalDistance = 1.75f;
+        private NavMeshAgent _agent;
+        private string _label;
+
+        public void Configure(Vector3[] waypoints, float arrivalDistance, string label)
+        {
+            _waypoints = waypoints;
+            _currentIndex = 0;
+            _arrivalDistance = arrivalDistance;
+            _label = label;
+            _agent = GetComponent<NavMeshAgent>();
+
+            if (_agent != null && _waypoints != null && _waypoints.Length > 0)
+            {
+                _agent.SetDestination(_waypoints[0]);
+                MelonLogger.Msg("[NightPatrolMod] " + _label + " route assigned (" + _waypoints.Length + " waypoints).");
+            }
+            else
+            {
+                MelonLogger.Warning("[NightPatrolMod] " + _label + " missing NavMeshAgent for route walker.");
+            }
+        }
+
+        private void Update()
+        {
+            if (_agent == null || _waypoints == null || _waypoints.Length == 0)
+            {
+                return;
+            }
+
+            if (_agent.pathPending)
+            {
+                return;
+            }
+
+            float distance = Vector3.Distance(transform.position, _waypoints[_currentIndex]);
+            if (distance > _arrivalDistance)
+            {
+                return;
+            }
+
+            _currentIndex++;
+            if (_currentIndex >= _waypoints.Length)
+            {
+                _currentIndex = 0;
+            }
+
+            _agent.SetDestination(_waypoints[_currentIndex]);
+        }
+    }
+
+}
